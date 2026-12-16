@@ -36,12 +36,14 @@ jobs:
               - 'speaches/**'
             hs-decide:
               - 'hs-decide/**'
+            nemo-speech:
+              - 'nemo-speech/**'
             workflow:
               - '.github/workflows/build.yaml'
       - name: select images to build
         id: select
         env:
-          ALL_IMAGES: '["kokoro","speaches","hs-decide"]'
+          ALL_IMAGES: '["kokoro","speaches","hs-decide","nemo-speech"]'
           CHANGED: ${{ steps.filter.outputs.changes }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
