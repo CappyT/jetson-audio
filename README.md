@@ -6,10 +6,9 @@ OpenAI-compatible speech containers, plus the Hindsight decision model, for NVID
 |---|---|---|---|
 | `ghcr.io/cappyt/jetson-speaches` | [speaches-ai/speaches](https://github.com/speaches-ai/speaches) | 8000 | STT (`/v1/audio/transcriptions`, faster-whisper on GPU), speaker diarization (`/v1/audio/diarization`, pyannote community-1 on ONNX) and TTS (`/v1/audio/speech`, Kokoro ONNX) |
 | `ghcr.io/cappyt/jetson-kokoro` | [remsky/Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) | 8880 | TTS (`/v1/audio/speech`, Kokoro v1.0 on GPU via PyTorch, native opus) |
-| `ghcr.io/cappyt/jetson-nemo-speech` | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | 8090 | STT with speaker labels in one request (`/v1/audio/transcriptions` with `diarization=true`, Nemotron 3.5 ASR + Nemotron 3 Diarization on GPU via ggml) |
 | `ghcr.io/cappyt/jetson-hs-decide` | [hindsight-ai/hs-decide-1-flash](https://huggingface.co/hindsight-ai/hs-decide-1-flash) | 8010 | Hindsight decision model (`/v1/systemone`, Transformers with flash-linear-attention kernels) |
 
-Why not the upstream images: their `linux/arm64` variants ship CPU-only `ctranslate2` / `onnxruntime` wheels and PyTorch SBSA wheels without sm_87 kernels, so they run without the GPU on Jetson. NeMo-Speech.cpp publishes no image, and the cudart and cuBLAS in its `linux-aarch64-cuda12` release archive are SBSA builds that fail on Orin: `nemo-speech/` unpacks the archive on a dustynv CUDA 12.8 base and drops those libraries.
+Why not the upstream images: their `linux/arm64` variants ship CPU-only `ctranslate2` / `onnxruntime` wheels and PyTorch SBSA wheels without sm_87 kernels, so they run without the GPU on Jetson.
 
 ## Build
 
@@ -19,7 +18,6 @@ Each directory has a `Dockerfile` with an `*_REF` build arg pinning the upstream
 docker build --network host -t jetson-speaches speaches/
 docker build --network host -t jetson-kokoro kokoro/
 docker build --network host -t jetson-hs-decide hs-decide/
-docker build --network host -t jetson-nemo-speech nemo-speech/
 ```
 
 `--network host` works around the Docker bridge DNS on the Jetson host.
@@ -49,16 +47,8 @@ Renovate opens the pull requests, driven by `renovate.json`:
 docker run -d --runtime nvidia -p 8000:8000 -v speaches-hf:/data/models/huggingface ghcr.io/cappyt/jetson-speaches:latest
 docker run -d --runtime nvidia -p 8880:8880 ghcr.io/cappyt/jetson-kokoro:latest
 docker run -d --runtime nvidia -p 8010:8010 -e HS_DECIDE_API_KEY=... -v hs-decide-triton:/cache/triton ghcr.io/cappyt/jetson-hs-decide:latest
-docker run -d --runtime nvidia -p 8090:8090 -v nemo-speech-models:/models ghcr.io/cappyt/jetson-nemo-speech:latest
 ```
 
 Model cache for speaches lives in `/data/models/huggingface`; download models with `POST /v1/models/<model_id>` (e.g. `deepdml/faster-whisper-large-v3-turbo-ct2`, `speaches-ai/Kokoro-82M-v1.0-ONNX`).
 
 The hs-decide model is in the image. Triton autotunes the fla kernels once per input size bucket (10-50 s on the first request of that size): keep `/cache/triton` on a volume so restarts reuse the results.
-
-nemo-speech downloads its models (Nemotron 3.5 ASR and Nemotron 3 Diarization, q8_0, 0.8 GB) into `/models` on the first start. It takes WAV uploads only (PCM16 or float32, 8-96 kHz): convert other formats first, e.g. `ffmpeg -i in.mp3 -ac 1 -ar 16000 in.wav`. A transcript with a speaker on every word:
-
-```bash
-curl http://<jetson>:8090/v1/audio/transcriptions -F file=@meeting.wav \
-  -F language=it -F response_format=verbose_json -F diarization=true
-```
