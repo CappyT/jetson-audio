@@ -102,7 +102,7 @@ async def client(monkeypatch):
         for name, value in {
             "GATEWAY_API_KEY": "secret", "KOKORO_URL": url, "VOICE_IT": "im_nicola", "VOICE_EN": "am_michael",
             "STT_URL": url, "STT_MODEL": "parakeet", "STT_FALLBACK_URL": url, "STT_FALLBACK_MODEL": "whisper",
-            "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast", "HEDGE_MODEL": "hedge",
+            "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast",
             "FALLBACK_URL": url, "FALLBACK_API_KEY": "b", "FALLBACK_MODEL": "slow",
         }.items():
             monkeypatch.setenv(name, value)
@@ -123,8 +123,6 @@ async def test_chat_turns_reasoning_off_and_falls_back(client):
     assert await ask(client, question) == "fast"
     assert client.seen["chat"][0]["reasoning_effort"] == "none"
     client.seen["down"] = {"fast"}
-    assert await ask(client, question) == "hedge"
-    client.seen["down"] = {"fast", "hedge"}
     assert await ask(client, question) == "slow"
     assert "reasoning_effort" not in client.seen["chat"][-1]
 
@@ -139,17 +137,17 @@ async def test_the_model_is_told_the_answer_language(client):
 async def test_a_slow_model_is_overtaken(client):
     client.seen["delay"] = {"fast": 5}
     start = time.monotonic()
-    assert await ask(client, [{"role": "user", "content": "Che ore sono?"}]) == "hedge"
+    assert await ask(client, [{"role": "user", "content": "Che ore sono?"}]) == "slow"
     assert 1.1 < time.monotonic() - start < 2
 
 
-async def test_a_model_slower_than_the_hedge_delay_can_still_win(client):
-    client.seen["delay"] = {"fast": 1.4, "hedge": 5}
+async def test_a_model_slower_than_the_fallback_delay_can_still_win(client):
+    client.seen["delay"] = {"fast": 1.4, "slow": 5}
     assert await ask(client, [{"role": "user", "content": "Che ore sono?"}]) == "fast"
 
 
 async def test_all_models_down_gives_an_error(client):
-    client.seen["down"] = {"fast", "hedge", "slow"}
+    client.seen["down"] = {"fast", "slow"}
     body = {"messages": [{"role": "user", "content": "Che ore sono?"}]}
     assert (await client.post("/v1/chat/completions", json=body, headers=AUTH)).status == 502
 

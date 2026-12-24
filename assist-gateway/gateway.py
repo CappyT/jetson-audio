@@ -122,10 +122,10 @@ def is_usable(text: str) -> bool:
 
 
 class Upstream:
-    def __init__(self, prefix: str, model: str, extra: dict, start_after: float) -> None:
+    def __init__(self, prefix: str, extra: dict, start_after: float) -> None:
         self.url = os.environ[f"{prefix}_URL"].rstrip("/")
         self.key = os.environ[f"{prefix}_API_KEY"]
-        self.model = os.environ[model]
+        self.model = os.environ[f"{prefix}_MODEL"]
         self.extra = extra
         self.start_after = start_after
 
@@ -299,11 +299,9 @@ async def resources(app: web.Application):
 
 def create_app() -> web.Application:
     app = web.Application(middlewares=[authenticate], client_max_size=16 * 1024**2)
-    fast = {"reasoning_effort": "none", "max_tokens": 400, "temperature": 0}
     app[UPSTREAMS] = [
-        Upstream("PRIMARY", "PRIMARY_MODEL", fast, 0),
-        Upstream("PRIMARY", "HEDGE_MODEL", fast, 1.2),
-        Upstream("FALLBACK", "FALLBACK_MODEL", {"max_tokens": 400}, 4),
+        Upstream("PRIMARY", {"reasoning_effort": "none", "max_tokens": 400, "temperature": 0}, 0),
+        Upstream("FALLBACK", {"max_tokens": 400}, 1.2),
     ]
     app.cleanup_ctx.append(resources)
     app.add_routes(
