@@ -40,12 +40,14 @@ jobs:
               - 'nemo-speech/**'
             reranker:
               - 'reranker/**'
+            assist-gateway:
+              - 'assist-gateway/**'
             workflow:
               - '.github/workflows/build.yaml'
       - name: select images to build
         id: select
         env:
-          ALL_IMAGES: '["kokoro","speaches","hs-decide","nemo-speech","reranker"]'
+          ALL_IMAGES: '["kokoro","speaches","hs-decide","nemo-speech","reranker","assist-gateway"]'
           CHANGED: ${{ steps.filter.outputs.changes }}
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
