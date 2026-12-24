@@ -9,6 +9,7 @@ OpenAI-compatible speech containers, plus the Hindsight decision model and reran
 | `ghcr.io/cappyt/jetson-nemo-speech` | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | 8090 | STT with speaker labels in one request (`/v1/audio/transcriptions` with `diarization=true`, Nemotron 3.5 ASR + Nemotron 3 Diarization on GPU via ggml) |
 | `ghcr.io/cappyt/jetson-hs-decide` | [hindsight-ai/hs-decide-1-flash](https://huggingface.co/hindsight-ai/hs-decide-1-flash) | 8010 | Hindsight decision model (`/v1/systemone`, Transformers with flash-linear-attention kernels) |
 | `ghcr.io/cappyt/jetson-reranker` | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | 8011 | Reranker for Hindsight recall (`/v1/rerank`, Cohere format, Qwen3-Reranker 0.6B Q8 on GPU via ggml) |
+| `ghcr.io/cappyt/jetson-assist-gateway` | none, `assist-gateway/gateway.py` | 8020 | Gateway for Home Assistant Assist in Italian and English: `/v1/chat/completions`, `/v1/audio/speech`, `/v1/audio/transcriptions` (CPU only) |
 
 Why not the upstream images: their `linux/arm64` variants ship CPU-only `ctranslate2` / `onnxruntime` wheels and PyTorch SBSA wheels without sm_87 kernels, so they run without the GPU on Jetson. NeMo-Speech.cpp publishes no image, and the cudart and cuBLAS in its `linux-aarch64-cuda12` release archive are SBSA builds that fail on Orin: `nemo-speech/` unpacks the archive on a dustynv CUDA 12.8 base and drops those libraries.
 
@@ -22,6 +23,7 @@ docker build --network host -t jetson-kokoro kokoro/
 docker build --network host -t jetson-hs-decide hs-decide/
 docker build --network host -t jetson-nemo-speech nemo-speech/
 docker build --network host -t jetson-reranker reranker/
+docker build --network host -t jetson-assist-gateway assist-gateway/
 ```
 
 `--network host` works around the Docker bridge DNS on the Jetson host.
@@ -68,3 +70,24 @@ nemo-speech downloads its models (Nemotron 3.5 ASR and Nemotron 3 Diarization, q
 curl http://<jetson>:8090/v1/audio/transcriptions -F file=@meeting.wav \
   -F language=it -F response_format=verbose_json -F diarization=true
 ```
+
+## Assist gateway
+
+Home Assistant uses the gateway through its LiteLLM integration (model `assist`) and through [wyoming_openai](https://github.com/roryeckel/wyoming_openai), which sends STT and TTS to it.
+
+- **Chat**: calls the primary LLM with reasoning off, which the LiteLLM integration cannot set, and the fallback LLM when the primary fails or takes more than 4 s. When device commands succeed, it answers "Fatto." or "Done." itself and saves the second LLM call.
+- **Speech**: picks the Italian or the English voice from the text, because Home Assistant gives one voice to each pipeline.
+- **Transcriptions**: uses Nemotron, and asks Whisper when Nemotron returns no text or a non-Latin script.
+
+Every request needs `Authorization: Bearer $GATEWAY_API_KEY`, except `/healthz`.
+
+| Variable | Value |
+|---|---|
+| `GATEWAY_API_KEY` | key that the clients send |
+| `PRIMARY_URL`, `PRIMARY_API_KEY`, `PRIMARY_MODEL` | OpenAI-compatible LLM that accepts `reasoning_effort: none` |
+| `FALLBACK_URL`, `FALLBACK_API_KEY`, `FALLBACK_MODEL` | OpenAI-compatible LLM |
+| `KOKORO_URL`, `VOICE_IT`, `VOICE_EN` | Kokoro base URL (`http://kokoro:8880/v1`) and voices |
+| `STT_URL`, `STT_MODEL` | nemo-speech base URL and model |
+| `STT_FALLBACK_URL`, `STT_FALLBACK_MODEL` | speaches base URL and Whisper model |
+
+The tests run in the image build.
