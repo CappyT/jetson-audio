@@ -1,6 +1,6 @@
 # jetson-audio
 
-OpenAI-compatible speech containers, plus the Hindsight decision model, for NVIDIA Jetson (JetPack 6.x, L4T r36.4, CUDA 12.x, GPU sm_87), built on top of the `dustynv/*` prebuilt images from jetson-containers so that the CUDA builds of ctranslate2, onnxruntime and torch are reused instead of compiled.
+OpenAI-compatible speech containers, plus the Hindsight decision model and reranker, for NVIDIA Jetson (JetPack 6.x, L4T r36.4, CUDA 12.x, GPU sm_87), built on top of the `dustynv/*` prebuilt images from jetson-containers so that the CUDA builds of ctranslate2, onnxruntime and torch are reused instead of compiled.
 
 | Image | Upstream | Port | Purpose |
 |---|---|---|---|
@@ -8,6 +8,7 @@ OpenAI-compatible speech containers, plus the Hindsight decision model, for NVID
 | `ghcr.io/cappyt/jetson-kokoro` | [remsky/Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) | 8880 | TTS (`/v1/audio/speech`, Kokoro v1.0 on GPU via PyTorch, native opus) |
 | `ghcr.io/cappyt/jetson-nemo-speech` | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | 8090 | STT with speaker labels in one request (`/v1/audio/transcriptions` with `diarization=true`, Nemotron 3.5 ASR + Nemotron 3 Diarization on GPU via ggml) |
 | `ghcr.io/cappyt/jetson-hs-decide` | [hindsight-ai/hs-decide-1-flash](https://huggingface.co/hindsight-ai/hs-decide-1-flash) | 8010 | Hindsight decision model (`/v1/systemone`, Transformers with flash-linear-attention kernels) |
+| `ghcr.io/cappyt/jetson-reranker` | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | 8011 | Reranker for Hindsight recall (`/v1/rerank`, Cohere format, Qwen3-Reranker 0.6B Q8 on GPU via ggml) |
 
 Why not the upstream images: their `linux/arm64` variants ship CPU-only `ctranslate2` / `onnxruntime` wheels and PyTorch SBSA wheels without sm_87 kernels, so they run without the GPU on Jetson. NeMo-Speech.cpp publishes no image, and the cudart and cuBLAS in its `linux-aarch64-cuda12` release archive are SBSA builds that fail on Orin: `nemo-speech/` unpacks the archive on a dustynv CUDA 12.8 base and drops those libraries.
 
@@ -20,6 +21,7 @@ docker build --network host -t jetson-speaches speaches/
 docker build --network host -t jetson-kokoro kokoro/
 docker build --network host -t jetson-hs-decide hs-decide/
 docker build --network host -t jetson-nemo-speech nemo-speech/
+docker build --network host -t jetson-reranker reranker/
 ```
 
 `--network host` works around the Docker bridge DNS on the Jetson host.
@@ -40,6 +42,7 @@ Renovate opens the pull requests, driven by `renovate.json`:
 
 - **Upstream refs** — the `# renovate:` annotation above each `ARG *_REF=` line tracks GitHub releases of the upstream project. These PRs are merged by hand, since a new upstream tag can break the image at runtime on the device. Speaches is deliberately pinned to a release candidate ahead of the latest stable, so unstable versions stay eligible for it.
 - **hs-decide** — `HS_DECIDE_REF` is a Hugging Face commit of the model repo, which Renovate cannot track: bump it by hand.
+- **reranker** — `LLAMA_CPP_REF` is a llama.cpp build tag. Upstream tags several a day, so it is not tracked: bump it by hand.
 - **Workflow actions** — grouped into one PR and automerged for patch/minor after a three-day soak; majors are manual.
 - **`dustynv/*` base images** — *not* tracked. Their L4T tag scheme (`fastapi-r36.4.0-cu128-24.04`) is not orderable, so Renovate cannot tell which tag is newer; bump the `FROM` lines by hand when jetson-containers publishes a new JetPack/CUDA build.
 
@@ -50,9 +53,12 @@ docker run -d --runtime nvidia -p 8000:8000 -v speaches-hf:/data/models/huggingf
 docker run -d --runtime nvidia -p 8880:8880 ghcr.io/cappyt/jetson-kokoro:latest
 docker run -d --runtime nvidia -p 8010:8010 -e HS_DECIDE_API_KEY=... -v hs-decide-triton:/cache/triton ghcr.io/cappyt/jetson-hs-decide:latest
 docker run -d --runtime nvidia -p 8090:8090 -v nemo-speech-models:/models ghcr.io/cappyt/jetson-nemo-speech:latest
+docker run -d --runtime nvidia -p 8011:8011 -e LLAMA_API_KEY=... ghcr.io/cappyt/jetson-reranker:latest
 ```
 
 Model cache for speaches lives in `/data/models/huggingface`; download models with `POST /v1/models/<model_id>` (e.g. `deepdml/faster-whisper-large-v3-turbo-ct2`, `speaches-ai/Kokoro-82M-v1.0-ONNX`).
+
+The reranker model is in the image. The server options are the `LLAMA_ARG_*` variables of the Dockerfile.
 
 The hs-decide model is in the image. Triton autotunes the fla kernels once per input size bucket (10-50 s on the first request of that size): keep `/cache/triton` on a volume so restarts reuse the results.
 
