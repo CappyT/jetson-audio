@@ -1,4 +1,6 @@
+import asyncio
 import json
+import time
 
 import pytest
 from aiohttp import FormData, web
@@ -74,13 +76,14 @@ def test_no_confirmation_when_the_model_must_answer(messages):
 
 @pytest.fixture
 async def client(monkeypatch):
-    seen = {"chat": [], "speech": [], "stt": []}
+    seen = {"chat": [], "speech": [], "stt": [], "down": set(), "delay": {}}
 
     async def upstream_chat(request):
         body = await request.json()
         seen["chat"].append(body)
-        if body["model"] == "fast" and seen.get("fast_down"):
+        if body["model"] in seen["down"]:
             return web.Response(status=503, text="busy")
+        await asyncio.sleep(seen["delay"].get(body["model"], 0))
         return web.json_response(gateway.completion(body["model"]))
 
     async def upstream_speech(request):
@@ -98,8 +101,8 @@ async def client(monkeypatch):
         url = str(server.make_url("")).rstrip("/")
         for name, value in {
             "GATEWAY_API_KEY": "secret", "KOKORO_URL": url, "VOICE_IT": "im_nicola", "VOICE_EN": "am_michael",
-            "STT_URL": url, "STT_MODEL": "nemotron", "STT_FALLBACK_URL": url, "STT_FALLBACK_MODEL": "whisper",
-            "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast",
+            "STT_URL": url, "STT_MODEL": "parakeet", "STT_FALLBACK_URL": url, "STT_FALLBACK_MODEL": "whisper",
+            "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast", "HEDGE_MODEL": "hedge",
             "FALLBACK_URL": url, "FALLBACK_API_KEY": "b", "FALLBACK_MODEL": "slow",
         }.items():
             monkeypatch.setenv(name, value)
@@ -119,7 +122,9 @@ async def test_chat_turns_reasoning_off_and_falls_back(client):
     question = [{"role": "user", "content": "Che ore sono?"}]
     assert await ask(client, question) == "fast"
     assert client.seen["chat"][0]["reasoning_effort"] == "none"
-    client.seen["fast_down"] = True
+    client.seen["down"] = {"fast"}
+    assert await ask(client, question) == "hedge"
+    client.seen["down"] = {"fast", "hedge"}
     assert await ask(client, question) == "slow"
     assert "reasoning_effort" not in client.seen["chat"][-1]
 
@@ -129,6 +134,24 @@ async def test_the_model_is_told_the_answer_language(client):
         await ask(client, [{"role": "system", "content": "s"}, {"role": "user", "content": text}])
     systems = [body["messages"][0]["content"] for body in client.seen["chat"]]
     assert [system.split()[-1] for system in systems] == ["English.", "Italian."]
+
+
+async def test_a_slow_model_is_overtaken(client):
+    client.seen["delay"] = {"fast": 5}
+    start = time.monotonic()
+    assert await ask(client, [{"role": "user", "content": "Che ore sono?"}]) == "hedge"
+    assert 1.1 < time.monotonic() - start < 2
+
+
+async def test_a_model_slower_than_the_hedge_delay_can_still_win(client):
+    client.seen["delay"] = {"fast": 1.4, "hedge": 5}
+    assert await ask(client, [{"role": "user", "content": "Che ore sono?"}]) == "fast"
+
+
+async def test_all_models_down_gives_an_error(client):
+    client.seen["down"] = {"fast", "hedge", "slow"}
+    body = {"messages": [{"role": "user", "content": "Che ore sono?"}]}
+    assert (await client.post("/v1/chat/completions", json=body, headers=AUTH)).status == 502
 
 
 async def test_confirmation_does_not_call_the_model(client):
@@ -144,19 +167,19 @@ async def test_speech_picks_the_voice_from_the_text(client):
 
 
 @pytest.mark.parametrize(
-    ("nemotron", "whisper", "text", "models"),
+    ("parakeet", "whisper", "text", "models"),
     [
-        ("Accendi la luce.", None, "Accendi la luce.", ["nemotron"]),
-        ("Perché è così?", None, "Perché è così?", ["nemotron"]),
-        ("", {"language": "it", "text": "Accendi la luce.", "segments": [{"avg_logprob": -0.1}]}, "Accendi la luce.", ["nemotron", "whisper"]),
-        ("Το στ.", {"language": "en", "text": "Turn on", "segments": [{"avg_logprob": -0.1}]}, "Turn on", ["nemotron", "whisper"]),
-        ("", {"language": "hu", "text": "Koszonom", "segments": [{"avg_logprob": -0.1}]}, "", ["nemotron", "whisper"]),
-        ("", {"language": "en", "text": "you", "segments": [{"avg_logprob": -0.8}]}, "", ["nemotron", "whisper"]),
-        ("", {"language": "it", "text": ""}, "", ["nemotron", "whisper"]),
+        ("Accendi la luce.", None, "Accendi la luce.", ["parakeet"]),
+        ("Perché è così?", None, "Perché è così?", ["parakeet"]),
+        ("", {"language": "it", "text": "Accendi la luce.", "segments": [{"avg_logprob": -0.1}]}, "Accendi la luce.", ["parakeet", "whisper"]),
+        ("Το στ.", {"language": "en", "text": "Turn on", "segments": [{"avg_logprob": -0.1}]}, "Turn on", ["parakeet", "whisper"]),
+        ("", {"language": "hu", "text": "Koszonom", "segments": [{"avg_logprob": -0.1}]}, "", ["parakeet", "whisper"]),
+        ("", {"language": "en", "text": "you", "segments": [{"avg_logprob": -0.8}]}, "", ["parakeet", "whisper"]),
+        ("", {"language": "it", "text": ""}, "", ["parakeet", "whisper"]),
     ],
 )
-async def test_transcription_falls_back_to_whisper(client, nemotron, whisper, text, models):
-    client.seen.update(nemotron={"text": nemotron}, whisper=whisper)
+async def test_transcription_falls_back_to_whisper(client, parakeet, whisper, text, models):
+    client.seen.update(parakeet={"text": parakeet}, whisper=whisper)
     form = FormData({"model": "x", "language": "it"})
     form.add_field("file", b"RIFF", filename="a.wav")
     response = await client.post("/v1/audio/transcriptions", data=form, headers=AUTH)

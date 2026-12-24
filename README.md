@@ -75,9 +75,9 @@ curl http://<jetson>:8090/v1/audio/transcriptions -F file=@meeting.wav \
 
 Home Assistant uses the gateway through its LiteLLM integration (model `assist`) and through [wyoming_openai](https://github.com/roryeckel/wyoming_openai), which sends STT and TTS to it.
 
-- **Chat**: calls the primary LLM with reasoning off, which the LiteLLM integration cannot set, and the fallback LLM when the primary fails or takes more than 4 s. When device commands succeed, it answers "Fatto." or "Done." itself and saves the second LLM call.
+- **Chat**: calls the primary LLM with reasoning off, which the LiteLLM integration cannot set. Other models back it up, because hosted models have slow spells. A second model starts when the primary fails or takes more than 1.2 s, and the fallback LLM after 4 s: the first good answer wins. When device commands succeed, it answers "Fatto." or "Done." itself and saves the second LLM call.
 - **Speech**: picks the Italian or the English voice from the text, because Home Assistant gives one voice to each pipeline.
-- **Transcriptions**: uses Nemotron, and asks Whisper when Nemotron returns no text or a non-Latin script.
+- **Transcriptions**: uses nemo-speech with Parakeet TDT v3, and asks Whisper when it returns no text or a non-Latin script. Nemotron 3.5 is not usable here: on real far-field recordings it returned no text for most English commands.
 
 Every request needs `Authorization: Bearer $GATEWAY_API_KEY`, except `/healthz`.
 
@@ -85,6 +85,7 @@ Every request needs `Authorization: Bearer $GATEWAY_API_KEY`, except `/healthz`.
 |---|---|
 | `GATEWAY_API_KEY` | key that the clients send |
 | `PRIMARY_URL`, `PRIMARY_API_KEY`, `PRIMARY_MODEL` | OpenAI-compatible LLM that accepts `reasoning_effort: none` |
+| `HEDGE_MODEL` | second model on the same provider |
 | `FALLBACK_URL`, `FALLBACK_API_KEY`, `FALLBACK_MODEL` | OpenAI-compatible LLM |
 | `KOKORO_URL`, `VOICE_IT`, `VOICE_EN` | Kokoro base URL (`http://kokoro:8880/v1`) and voices |
 | `STT_URL`, `STT_MODEL` | nemo-speech base URL and model |

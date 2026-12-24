@@ -116,25 +116,25 @@ def completion(text: str) -> dict:
 
 
 def is_usable(text: str) -> bool:
-    """Reject what Nemotron returns for speech it did not understand: nothing, or a non-Latin script."""
+    """Reject what the recognizer returns for speech it did not understand: nothing, or a non-Latin script."""
     letters = [char for char in text if char.isalpha()]
     return bool(letters) and all(char <= "\u024f" for char in letters)
 
 
 class Upstream:
-    def __init__(self, prefix: str, extra: dict, timeout: float) -> None:
+    def __init__(self, prefix: str, model: str, extra: dict, start_after: float) -> None:
         self.url = os.environ[f"{prefix}_URL"].rstrip("/")
         self.key = os.environ[f"{prefix}_API_KEY"]
-        self.model = os.environ[f"{prefix}_MODEL"]
+        self.model = os.environ[model]
         self.extra = extra
-        self.timeout = ClientTimeout(total=timeout)
+        self.start_after = start_after
 
     async def complete(self, session: ClientSession, body: dict) -> dict:
         async with session.post(
             f"{self.url}/chat/completions",
             json={**body, "model": self.model, **self.extra},
             headers={"Authorization": f"Bearer {self.key}"},
-            timeout=self.timeout,
+            timeout=ClientTimeout(total=20),
         ) as response:
             if response.status != 200:
                 raise UpstreamError(f"HTTP {response.status}: {(await response.text())[:300]}")
@@ -146,6 +146,33 @@ class Upstream:
 
 class UpstreamError(Exception):
     pass
+
+
+async def first_answer(upstreams: list[Upstream], session: ClientSession, body: dict) -> tuple[Upstream, dict]:
+    """Return the first good answer.
+
+    Hosted models have slow spells of many seconds. The next upstream starts when its `start_after`
+    is over or when every running one failed, and the slower ones are cancelled.
+    """
+    start, waiting, running, error = time.monotonic(), list(upstreams), {}, ""
+    try:
+        while waiting or running:
+            if waiting and (not running or time.monotonic() - start >= waiting[0].start_after):
+                upstream = waiting.pop(0)
+                running[asyncio.create_task(upstream.complete(session, body))] = upstream
+            delay = max(0, waiting[0].start_after - (time.monotonic() - start)) if waiting else None
+            done, _ = await asyncio.wait(running, timeout=delay, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                upstream = running.pop(task)
+                try:
+                    return upstream, task.result()
+                except (UpstreamError, ClientError, TimeoutError, ValueError) as err:
+                    error = f"{upstream.model}: {err or type(err).__name__}"
+                    LOG.warning("chat upstream failed after %.2fs: %s", time.monotonic() - start, error)
+    finally:
+        for task in running:
+            task.cancel()
+    raise UpstreamError(error)
 
 
 SESSION = web.AppKey("session", ClientSession)
@@ -180,24 +207,19 @@ async def chat(request: web.Request) -> web.Response:
 
     forwarded = {key: body[key] for key in ("messages", "tools", "tool_choice") if key in body}
     forwarded["messages"] = with_language(body["messages"])
-    error = ""
-    for upstream in request.app[UPSTREAMS]:
-        try:
-            result = await upstream.complete(request.app[SESSION], forwarded)
-        except (UpstreamError, ClientError, TimeoutError, ValueError) as err:
-            error = f"{upstream.model}: {err or type(err).__name__}"
-            LOG.warning("chat upstream failed after %.2fs: %s", time.monotonic() - start, error)
-            continue
-        message = result["choices"][0]["message"]
-        LOG.info(
-            "chat %s %.2fs tools=%s usage=%s",
-            upstream.model,
-            time.monotonic() - start,
-            [call["function"]["name"] for call in message.get("tool_calls") or []],
-            json.dumps(result.get("usage")),
-        )
-        return web.json_response(result)
-    return web.json_response({"error": {"message": error}}, status=502)
+    try:
+        upstream, result = await first_answer(request.app[UPSTREAMS], request.app[SESSION], forwarded)
+    except UpstreamError as err:
+        return web.json_response({"error": {"message": str(err)}}, status=502)
+    message = result["choices"][0]["message"]
+    LOG.info(
+        "chat %s %.2fs tools=%s usage=%s",
+        upstream.model,
+        time.monotonic() - start,
+        [call["function"]["name"] for call in message.get("tool_calls") or []],
+        json.dumps(result.get("usage")),
+    )
+    return web.json_response(result)
 
 
 async def recognize(session: ClientSession, prefix: str, audio: bytes, timeout: float, **fields: str) -> dict:
@@ -214,7 +236,7 @@ async def recognize(session: ClientSession, prefix: str, audio: bytes, timeout: 
 
 
 async def transcribe(request: web.Request) -> web.Response:
-    """Use Nemotron (~50 ms) and ask Whisper (~1.4 s) only when Nemotron understood nothing."""
+    """Use the fast recognizer (~50 ms) and ask Whisper (~1.4 s) only when it understood nothing."""
     form = await request.post()
     audio = form["file"].file.read()
     session, start, text = request.app[SESSION], time.monotonic(), ""
@@ -222,7 +244,7 @@ async def transcribe(request: web.Request) -> web.Response:
         text = (await recognize(session, "STT", audio, 5, language=form.get("language", "it")))["text"].strip()
     except (UpstreamError, ClientError, TimeoutError, ValueError) as err:
         LOG.warning("stt failed: %s", err or type(err).__name__)
-    source = "nemotron"
+    source = "primary"
     if not is_usable(text):
         source, text = "none", ""
         try:
@@ -277,9 +299,11 @@ async def resources(app: web.Application):
 
 def create_app() -> web.Application:
     app = web.Application(middlewares=[authenticate], client_max_size=16 * 1024**2)
+    fast = {"reasoning_effort": "none", "max_tokens": 400, "temperature": 0}
     app[UPSTREAMS] = [
-        Upstream("PRIMARY", {"reasoning_effort": "none", "max_tokens": 400, "temperature": 0}, 4),
-        Upstream("FALLBACK", {"max_tokens": 400}, 20),
+        Upstream("PRIMARY", "PRIMARY_MODEL", fast, 0),
+        Upstream("PRIMARY", "HEDGE_MODEL", fast, 1.2),
+        Upstream("FALLBACK", "FALLBACK_MODEL", {"max_tokens": 400}, 4),
     ]
     app.cleanup_ctx.append(resources)
     app.add_routes(
