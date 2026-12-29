@@ -3,7 +3,7 @@ FROM python:${PYTHON_REF} AS base
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY gateway.py .
+COPY gateway.py car.py ./
 
 FROM base AS test
 RUN pip install --no-cache-dir pytest pytest-asyncio
