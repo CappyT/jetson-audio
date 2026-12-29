@@ -3,7 +3,7 @@ import json
 import time
 
 import pytest
-from aiohttp import FormData, web
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 import gateway
@@ -76,7 +76,7 @@ def test_no_confirmation_when_the_model_must_answer(messages):
 
 @pytest.fixture
 async def client(monkeypatch):
-    seen = {"chat": [], "speech": [], "stt": [], "down": set(), "delay": {}}
+    seen = {"chat": [], "down": set(), "delay": {}}
 
     async def upstream_chat(request):
         body = await request.json()
@@ -86,22 +86,12 @@ async def client(monkeypatch):
         await asyncio.sleep(seen["delay"].get(body["model"], 0))
         return web.json_response(gateway.completion(body["model"]))
 
-    async def upstream_speech(request):
-        seen["speech"].append(await request.json())
-        return web.Response(body=b"pcm", content_type="audio/pcm")
-
-    async def upstream_stt(request):
-        form = await request.post()
-        seen["stt"].append(form["model"])
-        return web.json_response(seen[form["model"]])
-
     app = web.Application()
-    app.add_routes([web.post("/audio/transcriptions", upstream_stt), web.post("/chat/completions", upstream_chat), web.post("/audio/speech", upstream_speech)])
+    app.add_routes([web.post("/chat/completions", upstream_chat)])
     async with TestServer(app) as server:
         url = str(server.make_url("")).rstrip("/")
         for name, value in {
-            "GATEWAY_API_KEY": "secret", "KOKORO_URL": url, "VOICE_IT": "im_nicola", "VOICE_EN": "am_michael",
-            "STT_URL": url, "STT_MODEL": "parakeet", "STT_FALLBACK_URL": url, "STT_FALLBACK_MODEL": "whisper",
+            "GATEWAY_API_KEY": "secret",
             "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast",
             "FALLBACK_URL": url, "FALLBACK_API_KEY": "b", "FALLBACK_MODEL": "slow",
         }.items():
@@ -155,34 +145,6 @@ async def test_all_models_down_gives_an_error(client):
 async def test_confirmation_does_not_call_the_model(client):
     assert await ask(client, turn("Accendi la luce", ("intent__HassTurnOn", OK))) == "Fatto."
     assert client.seen["chat"] == []
-
-
-async def test_speech_picks_the_voice_from_the_text(client):
-    for text in ("La luce è accesa.", "The light is on."):
-        response = await client.post("/v1/audio/speech", json={"input": text, "voice": "x"}, headers=AUTH)
-        assert await response.read() == b"pcm"
-    assert [body["voice"] for body in client.seen["speech"]] == ["im_nicola", "am_michael"]
-
-
-@pytest.mark.parametrize(
-    ("parakeet", "whisper", "text", "models"),
-    [
-        ("Accendi la luce.", None, "Accendi la luce.", ["parakeet"]),
-        ("Perché è così?", None, "Perché è così?", ["parakeet"]),
-        ("", {"language": "it", "text": "Accendi la luce.", "segments": [{"avg_logprob": -0.1}]}, "Accendi la luce.", ["parakeet", "whisper"]),
-        ("Το στ.", {"language": "en", "text": "Turn on", "segments": [{"avg_logprob": -0.1}]}, "Turn on", ["parakeet", "whisper"]),
-        ("", {"language": "hu", "text": "Koszonom", "segments": [{"avg_logprob": -0.1}]}, "", ["parakeet", "whisper"]),
-        ("", {"language": "en", "text": "you", "segments": [{"avg_logprob": -0.8}]}, "", ["parakeet", "whisper"]),
-        ("", {"language": "it", "text": ""}, "", ["parakeet", "whisper"]),
-    ],
-)
-async def test_transcription_falls_back_to_whisper(client, parakeet, whisper, text, models):
-    client.seen.update(parakeet={"text": parakeet}, whisper=whisper)
-    form = FormData({"model": "x", "language": "it"})
-    form.add_field("file", b"RIFF", filename="a.wav")
-    response = await client.post("/v1/audio/transcriptions", data=form, headers=AUTH)
-    assert (await response.json())["text"] == text
-    assert client.seen["stt"] == models
 
 
 async def test_key_is_required(client):

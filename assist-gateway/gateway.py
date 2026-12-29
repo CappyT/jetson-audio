@@ -1,4 +1,4 @@
-"""OpenAI-compatible gateway between Home Assistant Assist, a fast hosted LLM and the speech services."""
+"""OpenAI-compatible chat gateway between Home Assistant Assist and a fast hosted LLM."""
 
 import asyncio
 import hmac
@@ -35,8 +35,6 @@ ACTION_TOOL = re.compile(
     r"|Vacuum\w+|ListAddItem|ListCompleteItem|ListRemoveItem|CancelAllTimers)$"
 )
 MAX_CONFIRM_WORDS = 12
-# Whisper invents words on noise: those score below -0.46, correct commands in noise above -0.13.
-WHISPER_MIN_LOGPROB = -0.35
 CONFIRMATIONS = {"it": "Fatto.", "en": "Done."}
 
 
@@ -113,12 +111,6 @@ def completion(text: str) -> dict:
         ],
         "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
     }
-
-
-def is_usable(text: str) -> bool:
-    """Reject what the recognizer returns for speech it did not understand: nothing, or a non-Latin script."""
-    letters = [char for char in text if char.isalpha()]
-    return bool(letters) and all(char <= "\u024f" for char in letters)
 
 
 class Upstream:
@@ -235,48 +227,6 @@ async def recognize(session: ClientSession, prefix: str, audio: bytes, timeout: 
         return await response.json(content_type=None)
 
 
-async def transcribe(request: web.Request) -> web.Response:
-    """Use the fast recognizer (~50 ms) and ask Whisper (~1.4 s) only when it understood nothing."""
-    form = await request.post()
-    audio = form["file"].file.read()
-    session, start, text = request.app[SESSION], time.monotonic(), ""
-    try:
-        text = (await recognize(session, "STT", audio, 5, language=form.get("language", "it")))["text"].strip()
-    except (UpstreamError, ClientError, TimeoutError, ValueError) as err:
-        LOG.warning("stt failed: %s", err or type(err).__name__)
-    source = "primary"
-    if not is_usable(text):
-        source, text = "none", ""
-        try:
-            result = await recognize(session, "STT_FALLBACK", audio, 10)
-            segments = result.get("segments") or [{}]
-            confident = segments[0].get("avg_logprob", -1) > WHISPER_MIN_LOGPROB
-            if confident and result.get("language") in CONFIRMATIONS and is_usable(result["text"]):
-                source, text = "whisper", result["text"].strip()
-        except (UpstreamError, ClientError, TimeoutError, ValueError) as err:
-            LOG.warning("stt fallback failed: %s", err or type(err).__name__)
-    LOG.info("stt %s %.2fs", source, time.monotonic() - start)
-    return web.json_response({"text": text})
-
-
-async def speech(request: web.Request) -> web.StreamResponse:
-    body = await request.json()
-    language = detect_language(body["input"])
-    body["voice"] = os.environ["VOICE_EN" if language == "en" else "VOICE_IT"]
-    LOG.info("tts %s", body["voice"])
-    async with request.app[SESSION].post(
-        f"{os.environ['KOKORO_URL'].rstrip('/')}/audio/speech", json=body, timeout=ClientTimeout(total=60)
-    ) as upstream:
-        response = web.StreamResponse(
-            status=upstream.status, headers={"Content-Type": upstream.headers.get("Content-Type", "audio/pcm")}
-        )
-        await response.prepare(request)
-        async for chunk in upstream.content.iter_any():
-            await response.write(chunk)
-        await response.write_eof()
-        return response
-
-
 async def keep_warm(app: web.Application) -> None:
     """Keep a TLS connection to the LLM open: a new one costs several round trips to the US."""
     primary = app[UPSTREAMS][0]
@@ -309,8 +259,6 @@ def create_app() -> web.Application:
             web.get("/healthz", healthz),
             web.get("/v1/models", models),
             web.post("/v1/chat/completions", chat),
-            web.post("/v1/audio/speech", speech),
-            web.post("/v1/audio/transcriptions", transcribe),
         ]
     )
     return app
