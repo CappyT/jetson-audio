@@ -9,6 +9,7 @@ OpenAI-compatible speech containers, plus the Hindsight decision model and reran
 | `ghcr.io/cappyt/jetson-nemo-speech` | [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) | 8090 | STT with speaker labels in one request (`/v1/audio/transcriptions` with `diarization=true`, Nemotron 3.5 ASR + Nemotron 3 Diarization on GPU via ggml) |
 | `ghcr.io/cappyt/jetson-hs-decide` | [hindsight-ai/hs-decide-1-flash](https://huggingface.co/hindsight-ai/hs-decide-1-flash) | 8010 | Hindsight decision model (`/v1/systemone`, Transformers with flash-linear-attention kernels) |
 | `ghcr.io/cappyt/jetson-reranker` | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | 8011 | Reranker for Hindsight recall (`/v1/rerank`, Cohere format, Qwen3-Reranker 0.6B Q8 on GPU via ggml) |
+| `ghcr.io/cappyt/jetson-assist-gateway` | none, `assist-gateway/gateway.py` | 8020, 8021 | Chat gateway for Home Assistant Assist in Italian and English (`/v1/chat/completions`), and `car.py` for voice commands in the car (CPU only) |
 | `ghcr.io/cappyt/jetson-tinyasr` | [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) | 8030, 10300 | The speech entry point of the Jetson: STT (`/v1/audio/transcriptions`, any format; tinyasr INT4 on CPU for commands, nemo-speech for long audio), TTS (`/v1/audio/speech`, passed to Kokoro) and Wyoming STT + TTS for Home Assistant (TTS through Kokoro) |
 
 Why not the upstream images: their `linux/arm64` variants ship CPU-only `ctranslate2` / `onnxruntime` wheels and PyTorch SBSA wheels without sm_87 kernels, so they run without the GPU on Jetson. NeMo-Speech.cpp publishes no image, and the cudart and cuBLAS in its `linux-aarch64-cuda12` release archive are SBSA builds that fail on Orin: `nemo-speech/` unpacks the archive on a dustynv CUDA 12.8 base and drops those libraries.
@@ -23,6 +24,7 @@ docker build --network host -t jetson-kokoro kokoro/
 docker build --network host -t jetson-hs-decide hs-decide/
 docker build --network host -t jetson-nemo-speech nemo-speech/
 docker build --network host -t jetson-reranker reranker/
+docker build --network host -t jetson-assist-gateway assist-gateway/
 docker build --network host -t jetson-tinyasr tinyasr/
 ```
 
@@ -92,3 +94,20 @@ On 48 short Italian commands tinyasr gets 45 right, clean and with noise, and 20
 | `VOICE_IT`, `VOICE_EN` | `im_nicola`, `am_michael` | the Kokoro voice for each language of the answer |
 
 The `prompt` field biases tinyasr towards its rare words. nemo-speech does not get it: Parakeet has no word boosting, and the Nemotron 3.5 GGUF has no tokenizer for it (and 5.6% WER on FLEURS). Wyoming TTS streams: each sentence goes to Kokoro as soon as it is complete, and its voice follows the language of the sentence.
+
+## Assist gateway
+
+Home Assistant uses the gateway through its LiteLLM integration (model `assist`). Speech goes to the tinyasr router (Wyoming), not to the gateway.
+
+- **Chat**: calls the primary LLM with reasoning off, which the LiteLLM integration cannot set. Hosted models have slow spells, so the fallback LLM starts when the primary fails or takes more than 1.2 s, and the first good answer wins. When device commands succeed, it answers "Fatto." or "Done." itself and saves the second LLM call.
+- **Car**: `car.py` runs the same image on port 8021 for Gearslip. Its `/v1/audio/transcriptions` sends the audio to the tinyasr router with the car commands as a prompt, and its chat adds the rules for Gearslip commands.
+
+The gateways check no key: the LAN is trusted. From the internet they are reachable only through the public gateway of the kube cluster (`voice.cappyt.sh`), which checks the API key.
+
+| Variable | Value |
+|---|---|
+| `PRIMARY_URL`, `PRIMARY_API_KEY`, `PRIMARY_MODEL` | OpenAI-compatible LLM that accepts `reasoning_effort: none` |
+| `FALLBACK_URL`, `FALLBACK_API_KEY`, `FALLBACK_MODEL` | OpenAI-compatible LLM |
+| `STT_URL`, `STT_MODEL` | car only: the tinyasr router base URL (`http://tinyasr:8030/v1`) and any model name |
+
+The tests run in the image build.
