@@ -1,7 +1,6 @@
 """OpenAI-compatible chat gateway between Home Assistant Assist and a fast hosted LLM."""
 
 import asyncio
-import hmac
 import json
 import logging
 import os
@@ -171,15 +170,6 @@ SESSION = web.AppKey("session", ClientSession)
 UPSTREAMS = web.AppKey("upstreams", list)
 
 
-@web.middleware
-async def authenticate(request: web.Request, handler):
-    if request.path != "/healthz":
-        expected = f"Bearer {os.environ['GATEWAY_API_KEY']}"
-        if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected.encode()):
-            return web.json_response({"error": {"message": "invalid api key"}}, status=401)
-    return await handler(request)
-
-
 async def healthz(_: web.Request) -> web.Response:
     return web.Response(text="ok")
 
@@ -248,7 +238,7 @@ async def resources(app: web.Application):
 
 
 def create_app() -> web.Application:
-    app = web.Application(middlewares=[authenticate], client_max_size=16 * 1024**2)
+    app = web.Application(client_max_size=16 * 1024**2)
     app[UPSTREAMS] = [
         Upstream("PRIMARY", {"reasoning_effort": "none", "max_tokens": 400, "temperature": 0}, 0),
         Upstream("FALLBACK", {"max_tokens": 400}, 1.2),

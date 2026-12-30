@@ -102,11 +102,10 @@ Home Assistant uses the gateway through its LiteLLM integration (model `assist`)
 - **Chat**: calls the primary LLM with reasoning off, which the LiteLLM integration cannot set. Hosted models have slow spells, so the fallback LLM starts when the primary fails or takes more than 1.2 s, and the first good answer wins. When device commands succeed, it answers "Fatto." or "Done." itself and saves the second LLM call.
 - **Car**: `car.py` runs the same image on port 8021 for Gearslip. Its `/v1/audio/transcriptions` sends the audio to the tinyasr router with the car commands as a prompt, and its chat adds the rules for Gearslip commands.
 
-Every request needs `Authorization: Bearer $GATEWAY_API_KEY`, except `/healthz`.
+The gateways check no key: the LAN is trusted. From the internet they are reachable only through the public gateway of the kube cluster (`voice.cappyt.sh`), which checks the API key.
 
 | Variable | Value |
 |---|---|
-| `GATEWAY_API_KEY` | key that the clients send |
 | `PRIMARY_URL`, `PRIMARY_API_KEY`, `PRIMARY_MODEL` | OpenAI-compatible LLM that accepts `reasoning_effort: none` |
 | `FALLBACK_URL`, `FALLBACK_API_KEY`, `FALLBACK_MODEL` | OpenAI-compatible LLM |
 | `STT_URL`, `STT_MODEL` | car only: the tinyasr router base URL (`http://tinyasr:8030/v1`) and any model name |

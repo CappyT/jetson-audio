@@ -52,7 +52,7 @@ async def chat(request: web.Request) -> web.Response:
 
 
 def create_app() -> web.Application:
-    app = web.Application(middlewares=[gateway.authenticate], client_max_size=16 * 1024**2)
+    app = web.Application(client_max_size=16 * 1024**2)
     app[UPSTREAMS] = [
         gateway.Upstream("PRIMARY", {"reasoning_effort": "none", "max_tokens": 120, "temperature": 0}, 0),
         gateway.Upstream("FALLBACK", {"max_tokens": 120}, 1.2),

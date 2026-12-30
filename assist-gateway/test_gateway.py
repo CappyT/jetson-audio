@@ -9,7 +9,6 @@ from aiohttp.test_utils import TestClient, TestServer
 import gateway
 
 OK = {"data": {"response_type": "action_done", "data": {"success": [{"name": "x"}], "failed": []}}, "error": None}
-AUTH = {"Authorization": "Bearer secret"}
 
 
 def turn(text, *calls):
@@ -91,7 +90,6 @@ async def client(monkeypatch):
     async with TestServer(app) as server:
         url = str(server.make_url("")).rstrip("/")
         for name, value in {
-            "GATEWAY_API_KEY": "secret",
             "PRIMARY_URL": url, "PRIMARY_API_KEY": "a", "PRIMARY_MODEL": "fast",
             "FALLBACK_URL": url, "FALLBACK_API_KEY": "b", "FALLBACK_MODEL": "slow",
         }.items():
@@ -103,7 +101,7 @@ async def client(monkeypatch):
 
 async def ask(client, messages):
     response = await client.post(
-        "/v1/chat/completions", json={"model": "assist", "user": "id", "messages": messages}, headers=AUTH
+        "/v1/chat/completions", json={"model": "assist", "user": "id", "messages": messages}
     )
     return (await response.json())["choices"][0]["message"]["content"]
 
@@ -139,7 +137,7 @@ async def test_a_model_slower_than_the_fallback_delay_can_still_win(client):
 async def test_all_models_down_gives_an_error(client):
     client.seen["down"] = {"fast", "slow"}
     body = {"messages": [{"role": "user", "content": "Che ore sono?"}]}
-    assert (await client.post("/v1/chat/completions", json=body, headers=AUTH)).status == 502
+    assert (await client.post("/v1/chat/completions", json=body)).status == 502
 
 
 async def test_confirmation_does_not_call_the_model(client):
@@ -147,6 +145,6 @@ async def test_confirmation_does_not_call_the_model(client):
     assert client.seen["chat"] == []
 
 
-async def test_key_is_required(client):
-    assert (await client.get("/v1/models")).status == 401
+async def test_no_key_is_needed(client):
+    assert (await client.get("/v1/models")).status == 200
     assert (await client.get("/healthz")).status == 200
